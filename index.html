@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <!-- モバイルデバイスでの表示とタッチ操作を最適化 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>四角形描画アプリ</title>
+    <!-- Tailwind CSSを読み込み -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Interフォントの読み込み（Tailwindのデフォルト用） */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            /* iOSでのオーバースクロール（バウンス）を無効化 */
+            overscroll-behavior: none;
+            touch-action: none; /* ページ全体のタッチ操作を無効化 */
+        }
+        canvas {
+            /* * タッチ操作をJavaScriptでハンドルするため、
+             * ブラウザのデフォルトのタッチ動作（スクロールなど）を無効化します。
+             */
+            touch-action: none;
+            cursor: pointer;
+        }
+        /* アクティブなボタンのスタイル */
+        .tab-btn.active {
+            background-color: #2563EB; /* blue-600 */
+            color: white;
+        }
+        /* スクロールバーを細くする（対応ブラウザのみ） */
+        #tabs::-webkit-scrollbar {
+            height: 4px;
+        }
+        #tabs::-webkit-scrollbar-thumb {
+            background: #cbd5e1; /* gray-300 */
+            border-radius: 2px;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+
+    <!-- メインコンテナ -->
+    <div class="w-full max-w-lg bg-white rounded-xl shadow-2xl overflow-hidden">
+
+        <!-- 1. 描画エリア -->
+        <div class="canvas-container w-full aspect-[3/2] bg-white">
+            <canvas id="drawingCanvas"></canvas>
+        </div>
+
+        <!-- 回転スライダー -->
+        <div class="p-4 bg-gray-50 border-b border-t border-gray-200 flex items-center">
+            <label for="rotationSlider" class="text-sm font-medium text-gray-700 mr-4 whitespace-nowrap">回転</label>
+            <input 
+                type="range" 
+                id="rotationSlider" 
+                min="0" 
+                max="360" 
+                value="180" 
+                class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+            >
+        </div>
+
+        <!-- 3. 四角形選択タブ -->
+        <div id="tabs" class="flex p-2 bg-gray-200 border-t border-gray-300 overflow-x-auto" style="padding-bottom: 0.75rem;">
+            <button class="tab-btn px-3 py-2 rounded-lg font-medium text-xs sm:text-sm text-gray-700 transition-all duration-200 active whitespace-nowrap" data-type="free">四角形</button>
+            <button class="tab-btn px-3 py-2 rounded-lg font-medium text-xs sm:text-sm text-gray-700 transition-all duration-200 whitespace-nowrap" data-type="trapezoid">台形</button>
+            <button class="tab-btn px-3 py-2 rounded-lg font-medium text-xs sm:text-sm text-gray-700 transition-all duration-200 whitespace-nowrap" data-type="parallelogram">平行四辺形</button>
+            <button class="tab-btn px-3 py-2 rounded-lg font-medium text-xs sm:text-sm text-gray-700 transition-all duration-200 whitespace-nowrap" data-type="rectangle">長方形</button>
+            <button class="tab-btn px-3 py-2 rounded-lg font-medium text-xs sm:text-sm text-gray-700 transition-all duration-200 whitespace-nowrap" data-type="rhombus">ひし形</button>
+            <button class="tab-btn px-3 py-2 rounded-lg font-medium text-xs sm:text-sm text-gray-700 transition-all duration-200 whitespace-nowrap" data-type="square">正方形</button>
+        </div>
+
+    </div>
+
+    <script type="module">
+        // --- 要素の取得 ---
+        const canvas = document.getElementById('drawingCanvas');
+        const ctx = canvas.getContext('2d');
+        const slider = document.getElementById('rotationSlider');
+        const tabsContainer = document.getElementById('tabs');
+
+        // --- 状態変数 ---
+        let vertices = []; // 四角形の頂点座標 (V0, V1, V2, V3 反時計回り)
+        let rotation = 0; // 回転角度 (度)
+        let center = { x: 0, y: 0 }; // 回転と移動の中心
+        let currentShapeType = 'free'; // 形状タイプ
+
+        // ドラッグ操作に関する状態
+        let selectedVertexIndex = -1; // 選択中の頂点インデックス
+        let isDraggingShape = false; // 図形全体をドラッグ中か
+        let dragStartPos = { x: 0, y: 0 }; // ドラッグ開始座標
+        
+        // 頂点ハンドルの半径 (当たり判定用)
+        const handleRadius = 15;
+        // 計算誤差を許容するための微小量
+        const EPSILON = 0.0001;
+
+        // --- 初期化 ---
+        function initialize() {
+            // Canvasのサイズを親要素に合わせる
+            const container = canvas.parentElement;
+            if (canvas.width !== container.offsetWidth || canvas.height !== container.offsetHeight) {
+                canvas.width = container.offsetWidth;
+                canvas.height = container.offsetHeight;
+            }
+
+            // スライダーの値 (180) から初期回転 (0) を計算
+            rotation = parseInt(slider.value, 10) - 180;
+
+            const activeTab = tabsContainer.querySelector('.tab-btn.active');
+            const type = activeTab ? activeTab.dataset.type : 'free';
+            
+            // 図形を初期化 (rotation = 0, slider.value = 180 が設定される)
+            initShape(type); 
+            
+            setupEventListeners();
+        }
+        
+        // --- イベントリスナー設定 ---
+        function setupEventListeners() {
+            // 既存のリスナーを削除 (リサイズ時の重複登録を防ぐ)
+            tabsContainer.removeEventListener('click', handleTabClick);
+            slider.removeEventListener('input', handleSliderInput);
+            canvas.removeEventListener('touchstart', handleTouchStart);
+            canvas.removeEventListener('touchmove', handleTouchMove);
+            canvas.removeEventListener('touchend', handleTouchEnd);
+            canvas.removeEventListener('mousedown', handleMouseDown);
+            canvas.removeEventListener('mousemove', handleMouseMove);
+            canvas.removeEventListener('mouseup', handleMouseUp);
+            canvas.removeEventListener('mouseout', handleMouseUp);
+            window.removeEventListener('resize', handleResize);
+
+            // リスナーを登録
+            tabsContainer.addEventListener('click', handleTabClick);
+            slider.addEventListener('input', handleSliderInput);
+            // passive: false を指定して、タッチイベントのデフォルト動作（スクロール）を明示的に防ぐ
+            canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+            canvas.addEventListener('touchmove', handleTouchMove, { passive: false });
+            canvas.addEventListener('touchend', handleTouchEnd);
+            canvas.addEventListener('mousedown', handleMouseDown);
+            canvas.addEventListener('mousemove', handleMouseMove);
+            canvas.addEventListener('mouseup', handleMouseUp);
+            canvas.addEventListener('mouseout', handleMouseUp);
+            window.addEventListener('resize', handleResize);
+        }
+        
+        // --- イベントハンドラ ---
+        function handleTabClick(e) {
+            // タブボタンがクリックされた場合
+            if (e.target.classList.contains('tab-btn')) {
+                // すべてのタブから active クラスを削除
+                tabsContainer.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+                // クリックされたタブに active クラスを追加
+                e.target.classList.add('active');
+                // 新しい形状タイプで図形を初期化
+                initShape(e.target.dataset.type);
+            }
+        }
+        
+        function handleSliderInput(e) {
+            // スライダーの値 (0-360) を 回転角度 (-180 - +180) にマッピング
+            // 180 (中央) を 0度 とする
+            rotation = parseInt(e.target.value) - 180;
+            draw();
+        }
+        
+        function handleResize() {
+            // リサイズ時にCanvasサイズを再調整し、図形を再初期化
+            const container = canvas.parentElement;
+            canvas.width = container.offsetWidth;
+            canvas.height = container.offsetHeight;
+            
+            const activeTab = tabsContainer.querySelector('.tab-btn.active');
+            const type = activeTab ? activeTab.dataset.type : 'free';
+            initShape(type);
+        }
+
+        // --- 図形の初期化 ---
+        function initShape(type) {
+            currentShapeType = type;
+            const w = canvas.width;
+            const h = canvas.height;
+            // 図形の基本サイズ (キャンバスの短辺の 20% を辺の半分の長さとする)
+            const S = Math.min(w, h) * 0.2; 
+            const midX = w / 2;
+            const midY = h / 2;
+
+            // ★ 頂点順序を V0, V1, V2, V3 (反時計回り) に修正
+            switch (type) {
+                case 'trapezoid': // 台形 (V0V3 が上辺, V1V2 が下辺)
+                    const S_top_x = S * 0.7;
+                    const S_bottom_x = S;
+                    vertices = [
+                        { x: midX - S_top_x, y: midY - S }, // V0 (Top-Left)
+                        { x: midX - S_bottom_x, y: midY + S }, // V1 (Bottom-Left)
+                        { x: midX + S_bottom_x, y: midY + S }, // V2 (Bottom-Right)
+                        { x: midX + S_top_x, y: midY - S }  // V3 (Top-Right)
+                    ];
+                    break;
+                case 'parallelogram': // 平行四辺形
+                    const offset = S * 0.5;
+                    vertices = [
+                        { x: midX - S - offset, y: midY + S },  // V0 (Bottom-Left)
+                        { x: midX + S - offset, y: midY + S },  // V1 (Bottom-Right)
+                        { x: midX + S + offset, y: midY - S },  // V2 (Top-Right)
+                        { x: midX - S + offset, y: midY - S }   // V3 (Top-Left)
+                    ];
+                    break;
+                case 'free':          // 四角形 (直角ではない)
+                    vertices = [
+                        { x: midX - S * 0.8, y: midY + S },  // V0 (Bottom-Left)
+                        { x: midX + S, y: midY + S },       // V1 (Bottom-Right)
+                        { x: midX + S * 1.2, y: midY - S }, // V2 (Top-Right)
+                        { x: midX - S, y: midY - S * 1.1 }  // V3 (Top-Left)
+                    ];
+                    break;
+                case 'rectangle':     // 長方形 (辺の長さを変える)
+                    const S_x = S * 1.3;
+                    const S_y = S * 0.8;
+                    vertices = [
+                        { x: midX - S_x, y: midY + S_y },  // V0 (Bottom-Left)
+                        { x: midX + S_x, y: midY + S_y },  // V1 (Bottom-Right)
+                        { x: midX + S_x, y: midY - S_y },  // V2 (Top-Right)
+                        { x: midX - S_x, y: midY - S_y }   // V3 (Top-Left)
+                    ];
+                    break;
+                case 'rhombus':       // ひし形 (直角ではない)
+                    const S_diag1 = S * 1.3;
+                    const S_diag2 = S * 0.7;
+                    vertices = [
+                        { x: midX - S_diag1, y: midY }, // V0 (Left)
+                        { x: midX, y: midY + S_diag2 }, // V1 (Bottom)
+                        { x: midX + S_diag1, y: midY }, // V2 (Right)
+                        { x: midX, y: midY - S_diag2 }  // V3 (Top)
+                    ];
+                    break;
+                case 'square':        // 正方形
+                    vertices = [
+                        { x: midX - S, y: midY + S },  // V0 (Bottom-Left)
+                        { x: midX + S, y: midY + S },  // V1 (Bottom-Right)
+                        { x: midX + S, y: midY - S },  // V2 (Top-Right)
+                        { x: midX - S, y: midY - S }   // V3 (Top-Left)
+                    ];
+                    break;
+                default: // 'free' と同じ
+                    vertices = [
+                        { x: midX - S * 0.8, y: midY + S },  // V0 (Bottom-Left)
+                        { x: midX + S, y: midY + S },       // V1 (Bottom-Right)
+                        { x: midX + S * 1.2, y: midY - S }, // V2 (Top-Right)
+                        { x: midX - S, y: midY - S * 1.1 }  // V3 (Top-Left)
+                    ];
+                    break;
+            }
+            
+            // 描画のデフォルト回転は 0度
+            rotation = 0;
+            // スライダーのデフォルト (slider.value) は 180度（中央）
+            slider.value = 180; 
+            
+            calculateCenter();
+            draw();
+        }
+
+        // --- 描画関数 ---
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            // 描画の前に必ず現在の重心を計算
+            calculateCenter();
+
+            ctx.save();
+            // 1. 重心に移動
+            ctx.translate(center.x, center.y);
+            // 2. 回転
+            ctx.rotate(rotation * Math.PI / 180);
+            // 3. 重心分を戻す
+            ctx.translate(-center.x, -center.y);
+
+            // 図形のパスを作成
+            ctx.beginPath();
+            ctx.moveTo(vertices[0].x, vertices[0].y);
+            ctx.lineTo(vertices[1].x, vertices[1].y);
+            ctx.lineTo(vertices[2].x, vertices[2].y);
+            ctx.lineTo(vertices[3].x, vertices[3].y);
+            ctx.closePath();
+            
+            // 塗りつぶしと線
+            ctx.fillStyle = 'rgba(37, 99, 235, 0.7)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(29, 78, 216, 1)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // (デバッグ用) 頂点ハンドルを描画
+            // drawHandles(getRotatedVertices());
+
+            ctx.restore();
+        }
+        
+        // デバッグ用: 頂点ハンドルを描画する関数
+        // function drawHandles(vertexList) {
+        //     ctx.save();
+        //     ctx.translate(0, 0);
+        //     ctx.rotate(0);
+        //     vertexList.forEach((v, index) => {
+        //         ctx.beginPath();
+        //         ctx.arc(v.x, v.y, handleRadius, 0, 2 * Math.PI);
+        //         ctx.fillStyle = (index === selectedVertexIndex) ? 'rgba(255, 0, 0, 0.5)' : 'rgba(0, 255, 0, 0.5)';
+        //         ctx.fill();
+        //         ctx.fillStyle = 'black';
+        //         ctx.fillText(index, v.x + 5, v.y + 5);
+        //     });
+        //     ctx.restore();
+        // }
+
+
+        // --- タッチ/マウス ハンドラ ---
+        function handleTouchStart(e) {
+            e.preventDefault(); // ページのスクロールを禁止
+            const pos = getTouchPos(e);
+            handleInteractionStart(pos);
+        }
+
+        function handleMouseDown(e) {
+            const pos = getMousePos(e);
+            handleInteractionStart(pos);
+        }
+
+        function handleTouchMove(e) {
+            e.preventDefault(); // ページのスクロールを禁止
+            if (e.touches.length === 0) return;
+            const pos = getTouchPos(e);
+            handleInteractionMove(pos);
+        }
+
+        function handleMouseMove(e) {
+            // ドラッグ中でなければ何もしない
+            if (!isDraggingShape && selectedVertexIndex === -1) return;
+            const pos = getMousePos(e);
+            handleInteractionMove(pos);
+        }
+
+        function handleTouchEnd(e) {
+            handleInteractionEnd();
+        }
+
+        function handleMouseUp(e) {
+            handleInteractionEnd();
+        }
+        
+        function handleInteractionEnd() {
+            // ドラッグ状態をリセット
+            selectedVertexIndex = -1;
+            isDraggingShape = false;
+        }
+
+        // --- 共通操作ロジック (開始) ---
+        function handleInteractionStart(pos) {
+            // 判定のために、現在の回転を適用した頂点座標を取得
+            const rotatedVertices = getRotatedVertices();
+            
+            // 1. 頂点の当たり判定
+            selectedVertexIndex = getVertexAtPos(pos, rotatedVertices);
+
+            if (selectedVertexIndex !== -1) {
+                // 頂点をドラッグ開始
+                isDraggingShape = false;
+                dragStartPos = pos;
+            } else {
+                // 2. 頂点でない場合、図形内部の当たり判定
+                if (isPointInPolygon(pos, rotatedVertices)) {
+                    // 図形全体をドラッグ開始
+                    isDraggingShape = true;
+                    dragStartPos = pos;
+                }
+            }
+        }
+        
+        // --- 共通操作ロジック (移動) ---
+        function handleInteractionMove(pos) {
+            // 1. 頂点をドラッグ中の場合
+            if (selectedVertexIndex !== -1) {
+                
+                // 1a. 現在のカーソル/タッチ座標 (pos) を、
+                //     図形の回転が 0度 の場合の座標 (unrotatedPos) に逆変換する
+                const rad = -rotation * Math.PI / 180; // 逆回転
+                const cos = Math.cos(rad);
+                const sin = Math.sin(rad);
+                
+                // 重心基準の相対座標に変換
+                const relX = pos.x - center.x;
+                const relY = pos.y - center.y;
+                // 逆回転
+                const rotatedX = relX * cos - relY * sin;
+                const rotatedY = relX * sin + relY * cos;
+                // 重心基準に戻す
+                const unrotatedPos = {
+                    x: rotatedX + center.x,
+                    y: rotatedY + center.y
+                };
+
+                // 1b. 図形のタイプに応じて変形ロジックを適用
+                
+                // --- free (自由な四角形) ---
+                if (currentShapeType === 'free') {
+                    vertices[selectedVertexIndex].x = unrotatedPos.x;
+                    vertices[selectedVertexIndex].y = unrotatedPos.y;
+                
+                // --- square (正方形) ---
+                } else if (currentShapeType === 'square') {
+                    // 正方形は頂点ドラッグで変形せず、中心基準の拡大縮小のみ
+                    const scale = calculateScale(pos); // スケールを計算
+                    applyScale(scale); // スケールを適用
+                    dragStartPos = pos; // 次の計算のためにドラッグ開始点を更新
+                
+                // --- parallelogram (平行四辺形) ---
+                } else if (currentShapeType === 'parallelogram') {
+                    // V[i] をドラッグ。 V[k] (対角) を固定。 V[j], V[l] (隣接) を移動。
+                    // V[i] + V[k] = V[j] + V[l] (中心点の一致)
+                    
+                    const i = selectedVertexIndex;
+                    const k = (i + 2) % 4;
+                    const j = (i + 1) % 4;
+                    const l = (i + 3) % 4;
+
+                    // 古い座標をコピー
+                    const V_old_i = { x: vertices[i].x, y: vertices[i].y };
+                    const V_k = { x: vertices[k].x, y: vertices[k].y }; // 固定
+                    const V_old_j = { x: vertices[j].x, y: vertices[j].y };
+                    const V_old_l = { x: vertices[l].x, y: vertices[l].y };
+
+                    // 古い中心 (iとkの対角線)
+                    const center_old = { x: (V_old_i.x + V_k.x) / 2, y: (V_old_i.y + V_k.y) / 2 };
+                    
+                    // V[i] を新しい位置に設定
+                    vertices[i] = unrotatedPos;
+                    
+                    // 新しい中心 (iとkの対角線)
+                    const center_new = { x: (vertices[i].x + V_k.x) / 2, y: (vertices[i].y + V_k.y) / 2 };
+                    
+                    // 中心の移動量
+                    const delta = { x: center_new.x - center_old.x, y: center_new.y - center_old.y };
+                    
+                    // V[j] と V[l] を中心の移動量だけ動かす
+                    vertices[j] = { x: V_old_j.x + delta.x, y: V_old_j.y + delta.y };
+                    vertices[l] = { x: V_old_l.x + delta.x, y: V_old_l.y + delta.y };
+
+                // --- rectangle (長方形) ---
+                } else if (currentShapeType === 'rectangle') {
+                    // ★ 修正: V[i] をドラッグ。 V[k] (対角) を固定。
+                    // V[j], V[l] を、長方形の制約 (90度, 中心一致) と
+                    // 元の辺の比率を維持するように計算する。
+                    
+                    const i = selectedVertexIndex;
+                    const k = (i + 2) % 4;
+                    const j = (i + 1) % 4;
+                    const l = (i + 3) % 4;
+
+                    // --- 古い形状の情報を取得 ---
+                    const V_old_i = { x: vertices[i].x, y: vertices[i].y };
+                    const V_old_k = { x: vertices[k].x, y: vertices[k].y };
+                    const V_old_j = { x: vertices[j].x, y: vertices[j].y };
+                    const M_old = { x: (V_old_i.x + V_old_k.x) / 2, y: (V_old_i.y + V_old_k.y) / 2 };
+                    
+                    // 古い中心から古い頂点へのベクトル
+                    const vec_M_old_i_old = { x: V_old_i.x - M_old.x, y: V_old_i.y - M_old.y };
+                    const vec_M_old_j_old = { x: V_old_j.x - M_old.x, y: V_old_j.y - M_old.y };
+                    
+                    const len_M_old_i_old = Math.sqrt(vec_M_old_i_old.x * vec_M_old_i_old.x + vec_M_old_i_old.y * vec_M_old_i_old.y);
+                    
+                    // --- 新しい形状の情報を設定 ---
+                    const V_i = unrotatedPos;
+                    const V_k = { x: vertices[k].x, y: vertices[k].y }; // 固定
+                    const M_new = { x: (V_i.x + V_k.x) / 2, y: (V_i.y + V_k.y) / 2 };
+                    
+                    // 新しい中心から新しいV[i]へのベクトル
+                    const vec_M_new_i_new = { x: V_i.x - M_new.x, y: V_i.y - M_new.y };
+                    const len_M_new_i_new = Math.sqrt(vec_M_new_i_new.x * vec_M_new_i_new.x + vec_M_new_i_new.y * vec_M_new_i_new.y);
+
+                    // --- 古い形状から新しい形状へのスケールと回転を計算 ---
+                    
+                    // 1. スケール (対角線の長さの比)
+                    let scale = 1;
+                    if (len_M_old_i_old > EPSILON) {
+                        scale = len_M_new_i_new / len_M_old_i_old;
+                    }
+
+                    // 2. 回転角度 (vec_M_old_i_old を vec_M_new_i_new に合わせる)
+                    const angle_old = Math.atan2(vec_M_old_i_old.y, vec_M_old_i_old.x);
+                    const angle_new = Math.atan2(vec_M_new_i_new.y, vec_M_new_i_new.x);
+                    const angle_diff = angle_new - angle_old;
+                    
+                    const cos = Math.cos(angle_diff);
+                    const sin = Math.sin(angle_diff);
+
+                    // --- V_old_j を V_new_j に変換 ---
+                    
+                    // 1. 古い V_j のベクトル (vec_M_old_j_old) を回転
+                    const vec_trans_j_x = vec_M_old_j_old.x * cos - vec_M_old_j_old.y * sin;
+                    const vec_trans_j_y = vec_M_old_j_old.x * sin + vec_M_old_j_old.y * cos;
+                    
+                    // 2. 回転したベクトルをスケール
+                    const vec_M_new_j_new = {
+                        x: vec_trans_j_x * scale,
+                        y: vec_trans_j_y * scale
+                    };
+
+                    // 3. 新しい V_j と V_l を計算
+                    // V_j = M_new + vec_M_new_j_new
+                    const V_j = { x: M_new.x + vec_M_new_j_new.x, y: M_new.y + vec_M_new_j_new.y };
+                    // V_l = 2*M - V_j = M - vec_M_new_j_new
+                    const V_l = { x: M_new.x - vec_M_new_j_new.x, y: M_new.y - vec_M_new_j_new.y };
+                    
+                    // --- 頂点を更新 ---
+                    vertices[i] = V_i;
+                    vertices[j] = V_j;
+                    vertices[l] = V_l;
+                    // V_k は固定なので不要
+                
+                // --- rhombus (ひし形) ---
+                } else if (currentShapeType === 'rhombus') {
+                    // V[i] をドラッグ。 V[k] (対角) を固定。
+                    // 対角線 V[i]V[k] と V[j]V[l] は互いの中点で垂直に交わる。
+                    
+                    const i = selectedVertexIndex;
+                    const k = (i + 2) % 4;
+                    const j = (i + 1) % 4;
+                    const l = (i + 3) % 4;
+
+                    const V_k = { x: vertices[k].x, y: vertices[k].y }; // 固定
+                    const V_old_j = { x: vertices[j].x, y: vertices[j].y };
+                    const V_old_l = { x: vertices[l].x, y: vertices[l].y };
+                    
+                    const V_i = unrotatedPos;
+
+                    // 新しい中心点 (V[i]V[k]の中点)
+                    const M_ik = { x: (V_i.x + V_k.x) / 2, y: (V_i.y + V_k.y) / 2 };
+                    
+                    // V[i]V[k] の垂線ベクトル
+                    const vec_ik = { x: V_i.x - V_k.x, y: V_i.y - V_k.y };
+                    const vec_perp = { x: -vec_ik.y, y: vec_ik.x };
+                    
+                    const len_perp = Math.sqrt(vec_perp.x * vec_perp.x + vec_perp.y * vec_perp.y);
+                    let norm_perp = { x: 0, y: 0 };
+                    if (len_perp > EPSILON) {
+                        norm_perp.x = vec_perp.x / len_perp;
+                        norm_perp.y = vec_perp.y / len_perp;
+                    }
+
+                    // V[j]V[l] の古い中点 (V[i]V[k] の古い中点と同じはず)
+                    const M_old_jl = { x: (V_old_j.x + V_old_l.x) / 2, y: (V_old_j.y + V_old_l.y) / 2 };
+                    // 古い中心から V[j] までのベクトル
+                    const vec_M_old_j = { x: V_old_j.x - M_old_jl.x, y: V_old_j.y - M_old_jl.y };
+                    // 古い対角線の半分の長さ
+                    const len_M_old_j = Math.sqrt(vec_M_old_j.x * vec_M_old_j.x + vec_M_old_j.y * vec_M_old_j.y);
+
+                    // V[i] を更新
+                    vertices[i] = V_i;
+                    // V[j] を更新 (新しい中点から、新しい垂線方向に、古い半分の長さだけ移動)
+                    vertices[j] = { x: M_ik.x + len_M_old_j * norm_perp.x, y: M_ik.y + len_M_old_j * norm_perp.y };
+                    // V[l] を更新 (逆方向)
+                    vertices[l] = { x: M_ik.x - len_M_old_j * norm_perp.x, y: M_ik.y - len_M_old_j * norm_perp.y };
+
+                // --- trapezoid (台形) ---
+                } else if (currentShapeType === 'trapezoid') {
+                    // V0V3 と V1V2 が平行
+                    const i = selectedVertexIndex;
+                    
+                    // V0 または V3 (上辺) をドラッグ
+                    if (i === 0 || i === 3) {
+                        const V_1 = { x: vertices[1].x, y: vertices[1].y }; // 固定
+                        const V_2 = { x: vertices[2].x, y: vertices[2].y }; // 固定
+                        const vec_12 = { x: V_2.x - V_1.x, y: V_2.y - V_1.y }; // V1->V2 ベクトル
+                        const len_12 = Math.sqrt(vec_12.x * vec_12.x + vec_12.y * vec_12.y);
+                        
+                        if (i === 0) { // V0 をドラッグ
+                            const V_old_3 = { x: vertices[3].x, y: vertices[3].y };
+                            // V0 を新しい位置に設定
+                            vertices[0] = unrotatedPos;
+                            
+                            // V3 が V0 から vec_12 と平行な位置になるように調整
+                            // V3 を unrotatedPos (新しいV0) から V_old_3 へのベクトルに射影
+                            const vec_new0_old3 = { x: V_old_3.x - vertices[0].x, y: V_old_3.y - vertices[0].y };
+                            
+                            if (len_12 > EPSILON) {
+                                // vec_12 の単位ベクトル
+                                const norm_12 = { x: vec_12.x / len_12, y: vec_12.y / len_12 };
+                                // vec_new0_old3 を vec_12 に射影した長さ
+                                const proj_len = vec_new0_old3.x * norm_12.x + vec_new0_old3.y * norm_12.y;
+                                // V3 の新しい位置
+                                vertices[3] = { x: vertices[0].x + proj_len * norm_12.x, y: vertices[0].y + proj_len * norm_12.y };
+                            } else {
+                                // V1V2 の長さが0の場合は、V0 に追従する
+                                vertices[3] = { x: vertices[0].x + (V_old_3.x - vertices[0].x), y: vertices[0].y + (V_old_3.y - vertices[0].y) };
+                            }
+
+                        } else { // i === 3 (V3 をドラッグ)
+                            const V_old_0 = { x: vertices[0].x, y: vertices[0].y };
+                            // V3 を新しい位置に設定
+                            vertices[3] = unrotatedPos;
+                            
+                            // V0 が V3 から vec_12 と平行な位置になるように調整
+                            const vec_new3_old0 = { x: V_old_0.x - vertices[3].x, y: V_old_0.y - vertices[3].y };
+                            
+                            if (len_12 > EPSILON) {
+                                const norm_12 = { x: vec_12.x / len_12, y: vec_12.y / len_12 };
+                                const proj_len = vec_new3_old0.x * norm_12.x + vec_new3_old0.y * norm_12.y;
+                                vertices[0] = { x: vertices[3].x + proj_len * norm_12.x, y: vertices[3].y + proj_len * norm_12.y };
+                            } else {
+                                vertices[0] = { x: vertices[3].x + (V_old_0.x - vertices[3].x), y: vertices[3].y + (V_old_0.y - vertices[3].y) };
+                            }
+                        }
+                    
+                    // V1 または V2 (下辺) をドラッグ
+                    } else if (i === 1 || i === 2) {
+                        const V_0 = { x: vertices[0].x, y: vertices[0].y }; // 固定
+                        const V_3 = { x: vertices[3].x, y: vertices[3].y }; // 固定
+                        const vec_03 = { x: V_3.x - V_0.x, y: V_3.y - V_0.y };
+                        const len_03 = Math.sqrt(vec_03.x * vec_03.x + vec_03.y * vec_03.y);
+
+                        if (i === 1) { // V1 をドラッグ
+                            const V_old_2 = { x: vertices[2].x, y: vertices[2].y };
+                            // V1 を新しい位置に設定
+                            vertices[1] = unrotatedPos;
+                            
+                            // V2 が V1 から vec_03 と平行な位置になるように調整
+                            const vec_new1_old2 = { x: V_old_2.x - vertices[1].x, y: V_old_2.y - vertices[1].y };
+
+                            if (len_03 > EPSILON) {
+                                const norm_03 = { x: vec_03.x / len_03, y: vec_03.y / len_03 };
+                                const proj_len = vec_new1_old2.x * norm_03.x + vec_new1_old2.y * norm_03.y;
+                                vertices[2] = { x: vertices[1].x + proj_len * norm_03.x, y: vertices[1].y + proj_len * norm_03.y };
+                            } else {
+                                vertices[2] = { x: vertices[1].x + (V_old_2.x - vertices[1].x), y: vertices[1].y + (V_old_2.y - vertices[1].y) };
+                            }
+                        
+                        } else { // i === 2 (V2 をドラッグ)
+                            const V_old_1 = { x: vertices[1].x, y: vertices[1].y };
+                            // V2 を新しい位置に設定
+                            vertices[2] = unrotatedPos;
+                            
+                            // V1 が V2 から vec_03 と平行な位置になるように調整
+                            const vec_new2_old1 = { x: V_old_1.x - vertices[2].x, y: V_old_1.y - vertices[2].y };
+                            
+                            if (len_03 > EPSILON) {
+                                const norm_03 = { x: vec_03.x / len_03, y: vec_03.y / len_03 };
+                                const proj_len = vec_new2_old1.x * norm_03.x + vec_new2_old1.y * norm_03.y;
+                                vertices[1] = { x: vertices[2].x + proj_len * norm_03.x, y: vertices[2].y + proj_len * norm_03.y };
+                            } else {
+                                vertices[1] = { x: vertices[2].x + (V_old_1.x - vertices[2].x), y: vertices[2].y + (V_old_1.y - vertices[2].y) };
+                            }
+                        }
+                    }
+                }
+                
+                draw();
+
+            // 2. 図形全体をドラッグ中の場合
+            } else if (isDraggingShape) {
+                // 図形全体の移動
+                const dx = pos.x - dragStartPos.x;
+                const dy = pos.y - dragStartPos.y;
+                // 全ての頂点を同じ量だけ移動
+                vertices.forEach(v => {
+                    v.x += dx;
+                    v.y += dy;
+                });
+                dragStartPos = pos; // ドラッグ開始点を更新
+                draw();
+            }
+        }
+
+        // --- ヘルパー関数 (拡大・縮小用) ---
+        function calculateScale(pos) {
+            // 現在の (回転適用後の) 重心
+            const currentCenter = { x: center.x, y: center.y };
+            
+            // 重心からドラッグ開始点までの距離
+            const startDist = Math.sqrt(Math.pow(dragStartPos.x - currentCenter.x, 2) + Math.pow(dragStartPos.y - currentCenter.y, 2));
+            // 重心から現在のカーソル位置までの距離
+            const currentDist = Math.sqrt(Math.pow(pos.x - currentCenter.x, 2) + Math.pow(pos.y - currentCenter.y, 2));
+            
+            if (startDist < 1) return 1; // ゼロ除算を避ける
+            
+            // 距離の比率をスケールとして返す
+            return currentDist / startDist;
+        }
+
+        function applyScale(scale) {
+            // (回転前の) 重心
+            const currentCenter = { x: center.x, y: center.y };
+            
+            // 全ての頂点を (回転前の) 重心基準で拡大・縮小
+            vertices.forEach(v => {
+                const relX = v.x - currentCenter.x;
+                const relY = v.y - currentCenter.y;
+                v.x = currentCenter.x + relX * scale;
+                v.y = currentCenter.y + relY * scale;
+            });
+        }
+
+        // --- 座標・当たり判定 ユーティリティ ---
+        
+        function getTouchPos(e) {
+            // Canvas の表示上のサイズと実際の解像度の差を考慮
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            return {
+                x: (e.touches[0].clientX - rect.left) * scaleX,
+                y: (e.touches[0].clientY - rect.top) * scaleY
+            };
+        }
+
+        function getMousePos(e) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            return {
+                x: (e.clientX - rect.left) * scaleX,
+                y: (e.clientY - rect.top) * scaleY
+            };
+        }
+
+        function calculateCenter() {
+            // 4頂点の平均（重心）を計算
+            center.x = (vertices[0].x + vertices[1].x + vertices[2].x + vertices[3].x) / 4;
+            center.y = (vertices[0].y + vertices[1].y + vertices[2].y + vertices[3].y) / 4;
+        }
+
+        function getRotatedVertices() {
+            // 現在の回転を適用した頂点座標のリストを返す
+            const rad = rotation * Math.PI / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            return vertices.map(v => {
+                // 1. 重心基準の相対座標
+                const relX = v.x - center.x;
+                const relY = v.y - center.y;
+                // 2. 回転
+                const rotatedX = relX * cos - relY * sin;
+                const rotatedY = relX * sin + relY * cos;
+                // 3. グローバル座標に戻す
+                return {
+                    x: rotatedX + center.x,
+                    y: rotatedY + center.y
+                };
+            });
+        }
+
+        function getVertexAtPos(pos, vertexList) {
+            // 指定した座標 (pos) が、いずれかの頂点のハンドル半径内にあるか調べる
+            for (let i = 0; i < vertexList.length; i++) {
+                const v = vertexList[i];
+                const dx = pos.x - v.x;
+                const dy = pos.y - v.y;
+                if (dx * dx + dy * dy < handleRadius * handleRadius) {
+                    return i; // あれば頂点インデックスを返す
+                }
+            }
+            return -1; // なければ -1
+        }
+
+        function isPointInPolygon(pos, polyVertices) {
+            // 凸四角形の内部判定 (外積符号法)
+            // 頂点 (v0, v1, v2, v3) が反時計回りに並んでいる前提
+            
+            const [v0, v1, v2, v3] = polyVertices;
+            
+            // (v1-v0) x (pos-v0)
+            const c1 = (v1.x - v0.x) * (pos.y - v0.y) - (v1.y - v0.y) * (pos.x - v0.x);
+            // (v2-v1) x (pos-v1)
+            const c2 = (v2.x - v1.x) * (pos.y - v1.y) - (v2.y - v1.y) * (pos.x - v1.x);
+            // (v3-v2) x (pos-v2)
+            const c3 = (v3.x - v2.x) * (pos.y - v2.y) - (v3.y - v2.y) * (pos.x - v2.x);
+            // (v0-v3) x (pos-v3)
+            const c4 = (v0.x - v3.x) * (pos.y - v3.y) - (v0.y - v3.y) * (pos.x - v3.x);
+            
+            // すべての外積の符号が同じ (>= 0 または <= 0) なら内部
+            return (c1 >= 0 && c2 >= 0 && c3 >= 0 && c4 >= 0) || (c1 <= 0 && c2 <= 0 && c3 <= 0 && c4 <= 0);
+        }
+
+        // --- アプリケーションの開始 ---
+        document.addEventListener('DOMContentLoaded', () => {
+            initialize();
+        });
+
+    </script>
+</body>
+</html>
+
